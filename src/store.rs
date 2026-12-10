@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::cow::clone_or_copy;
 use crate::diff::SemanticDiff;
 use crate::error::{Result, SnapError};
 use crate::sqlite_inspect::SqliteSummary;
@@ -105,7 +106,7 @@ impl Store {
     }
 
     pub fn blob_path(&self, hash: &str) -> Result<PathBuf> {
-        if hash.len() < 4 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+        if hash.len() != 64 || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             return Err(SnapError::CorruptData(format!("invalid CAS hash: {hash}")));
         }
         Ok(self.cas_dir().join(&hash[..2]).join(hash))
@@ -157,7 +158,7 @@ impl Store {
                 fs::create_dir_all(parent)?;
             }
             let tmp = dest.with_extension("tmp");
-            fs::copy(src, &tmp)?;
+            clone_or_copy(src, &tmp)?;
             if let Err(err) = fs::rename(&tmp, &dest) {
                 let _ = fs::remove_file(&tmp);
                 if !dest.exists() {
@@ -193,15 +194,18 @@ impl Store {
             dest.file_name().and_then(|n| n.to_str()).unwrap_or("file")
         );
         let tmp = dest.with_file_name(tmp_name);
-        let mut reader = File::open(&src)?;
-        let mut writer = File::create(&tmp)?;
-        io::copy(&mut reader, &mut writer)?;
-        writer.flush()?;
-        drop(writer);
-        if dest.exists() {
+        clone_or_copy(&src, &tmp)?;
+        if let Ok(meta) = fs::symlink_metadata(dest) {
+            if meta.file_type().is_symlink() {
+                let _ = fs::remove_file(&tmp);
+                return Err(SnapError::InvalidInput(format!(
+                    "refusing to overwrite symlink at {}",
+                    dest.display()
+                )));
+            }
             #[cfg(windows)]
             #[allow(clippy::permissions_set_readonly_false)]
-            if let Ok(meta) = fs::metadata(dest) {
+            {
                 let mut perms = meta.permissions();
                 if perms.readonly() {
                     perms.set_readonly(false);

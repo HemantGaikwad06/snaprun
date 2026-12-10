@@ -9,7 +9,7 @@ use snaprun::cli::{CapsuleAction, Cli, Commands};
 use snaprun::diff::print_diff_summary;
 use snaprun::error::Result;
 use snaprun::gc::collect_garbage;
-use snaprun::runner::execute_run;
+use snaprun::runner::{execute_run, execute_shell};
 use snaprun::snapshot::restore_snapshot;
 use snaprun::store::{RunStatus, Store};
 
@@ -46,6 +46,10 @@ fn run_cli() -> Result<i32> {
     match cli.command {
         Commands::Run(args) => {
             let outcome = execute_run(&store, &args.cmd, args.label, &args.watch, args.all)?;
+            Ok(outcome.record.exit_code)
+        }
+        Commands::Shell(args) => {
+            let outcome = execute_shell(&store, args.label, &args.watch, args.all)?;
             Ok(outcome.record.exit_code)
         }
         Commands::Diff(args) => {

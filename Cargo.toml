@@ -1,6 +1,6 @@
 [package]
 name = "snaprun"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 authors = ["HemantGaikwad06"]
 description = "Ctrl+Z and semantic diff for your workspace, local databases, and AI agent runs."
@@ -21,6 +21,9 @@ serde_json = "1.0"
 sha2 = "0.10"
 similar = "2.6"
 walkdir = "2.5"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3.14"

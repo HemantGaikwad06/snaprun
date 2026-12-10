@@ -1,5 +1,6 @@
 pub mod capsule;
 pub mod cli;
+pub mod cow;
 pub mod diff;
 pub mod error;
 pub mod gc;

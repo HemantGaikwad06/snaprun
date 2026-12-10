@@ -88,6 +88,40 @@ pub fn execute_run(
     Ok(RunOutcome { record })
 }
 
+pub fn execute_shell(
+    store: &Store,
+    label: Option<String>,
+    watch_paths: &[PathBuf],
+    include_all: bool,
+) -> Result<RunOutcome> {
+    let shell_cmd = default_interactive_shell();
+    println!(
+        "{} Starting checkpointed shell (`{}`) — type `exit` when done.",
+        "snaprun".cyan().bold(),
+        shell_cmd.join(" ").dimmed()
+    );
+    execute_run(
+        store,
+        &shell_cmd,
+        label.or_else(|| Some("shell".to_string())),
+        watch_paths,
+        include_all,
+    )
+}
+
+fn default_interactive_shell() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        let shell = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string());
+        vec![shell]
+    }
+    #[cfg(not(windows))]
+    {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
+        vec![shell]
+    }
+}
+
 fn spawn_command(cwd: &std::path::Path, cmd: &[String]) -> Result<std::process::ExitStatus> {
     let direct = Command::new(&cmd[0])
         .args(&cmd[1..])

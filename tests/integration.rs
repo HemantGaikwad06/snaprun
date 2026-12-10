@@ -342,3 +342,50 @@ fn cli_binary_end_to_end_json_and_dry_run() {
         "before\n"
     );
 }
+
+#[test]
+fn security_redacts_secrets_and_blocks_traversal() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    fs::write(root.join(".env"), "OPENAI_API_KEY=sk-secret999\n").unwrap();
+    fs::write(root.join("notes.txt"), "safe line\n").unwrap();
+
+    let store = Store::open(root).unwrap();
+    assert!(store.blob_path("../../../etc/passwd").is_err());
+
+    let pre = capture_snapshot(&store, &[], false).unwrap();
+    fs::write(root.join(".env"), "OPENAI_API_KEY=sk-newsecret123\n").unwrap();
+    fs::write(root.join("notes.txt"), "token=my_secret_value\n").unwrap();
+    let post = capture_snapshot(&store, &[], false).unwrap();
+    let diff = compute_diff(&store, &pre, &post, &BTreeMap::new(), &BTreeMap::new());
+
+    let rec = snaprun::store::RunRecord {
+        id: "20261210-000002-002".to_string(),
+        label: Some("sec-test".to_string()),
+        command: vec![
+            "curl".into(),
+            "-H".into(),
+            "Authorization: Bearer ghp_abc123456789".into(),
+        ],
+        root: root.to_path_buf(),
+        watch_paths: vec![],
+        started_at: chrono::Utc::now(),
+        finished_at: chrono::Utc::now(),
+        exit_code: 0,
+        status: snaprun::store::RunStatus::Active,
+        env_keys_before: BTreeMap::new(),
+        env_keys_after: BTreeMap::new(),
+        pre_snapshot: pre,
+        post_snapshot: post,
+        diff,
+    };
+
+    let cap_path = export_capsule(&rec, Some(root.join("sec.snap")), true).unwrap();
+    let cap_text = fs::read_to_string(&cap_path).unwrap();
+    assert!(!cap_text.contains("sk-newsecret123"));
+    assert!(!cap_text.contains("ghp_abc123456789"));
+    assert!(!cap_text.contains("my_secret_value"));
+    assert!(cap_text.contains("[redacted: sensitive file]"));
+    assert!(cap_text.contains("[REDACTED]"));
+}

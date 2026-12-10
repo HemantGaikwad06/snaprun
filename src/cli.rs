@@ -21,6 +21,8 @@ pub struct Cli {
 pub enum Commands {
     /// Snapshot state, execute a command, and print a semantic diff
     Run(RunArgs),
+    /// Start an interactive shell session wrapped in a snapshot/diff/undo checkpoint
+    Shell(ShellArgs),
     /// Show the semantic diff for a recorded run
     Diff(DiffArgs),
     /// Roll back workspace and/or database changes from a run
@@ -50,6 +52,21 @@ pub struct RunArgs {
     /// Command and arguments to execute (after --)
     #[arg(last = true, required = true)]
     pub cmd: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct ShellArgs {
+    /// Optional human-readable label for this interactive session
+    #[arg(long, short)]
+    pub label: Option<String>,
+
+    /// Additional files or directories outside the workspace to snapshot
+    #[arg(long, short)]
+    pub watch: Vec<PathBuf>,
+
+    /// Include default-ignored build/dependency folders (target, node_modules, .venv, dist)
+    #[arg(long)]
+    pub all: bool,
 }
 
 #[derive(Args, Debug)]

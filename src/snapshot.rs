@@ -6,7 +6,7 @@ use std::time::UNIX_EPOCH;
 use chrono::Utc;
 use walkdir::WalkDir;
 
-use crate::error::Result;
+use crate::error::{Result, SnapError};
 use crate::sqlite_inspect::{inspect_sqlite, is_sqlite_file};
 use crate::store::{FileKind, SnapshotEntry, StatCache, StatCacheEntry, StateSnapshot, Store};
 
@@ -122,15 +122,21 @@ pub fn restore_snapshot(
 
     // 1. Delete files created during the run
     for (key, post_entry) in &post.entries {
-        if !pre.entries.contains_key(key)
-            && should_touch(key, post_entry)
-            && post_entry.abs_path.exists()
-        {
-            if !dry_run {
-                fs::remove_file(&post_entry.abs_path)?;
-                prune_empty_parents(&post_entry.abs_path, store.root());
+        if !pre.entries.contains_key(key) && should_touch(key, post_entry) {
+            let target = resolve_safe_target(store.root(), key, &post_entry.abs_path)?;
+            if let Ok(meta) = fs::symlink_metadata(&target) {
+                if meta.file_type().is_symlink() {
+                    return Err(SnapError::InvalidInput(format!(
+                        "refusing to delete symlink at {}",
+                        target.display()
+                    )));
+                }
+                if !dry_run {
+                    fs::remove_file(&target)?;
+                    prune_empty_parents(&target, store.root());
+                }
+                deleted_keys.push(key.clone());
             }
-            deleted_keys.push(key.clone());
         }
     }
 
@@ -139,13 +145,14 @@ pub fn restore_snapshot(
         if !should_touch(key, pre_entry) {
             continue;
         }
+        let target = resolve_safe_target(store.root(), key, &pre_entry.abs_path)?;
         let unchanged = post
             .entries
             .get(key)
-            .is_some_and(|p| p.hash == pre_entry.hash && pre_entry.abs_path.exists());
+            .is_some_and(|p| p.hash == pre_entry.hash && target.exists());
         if !unchanged {
             if !dry_run {
-                store.restore_blob(&pre_entry.hash, &pre_entry.abs_path)?;
+                store.restore_blob(&pre_entry.hash, &target)?;
             }
             restored_keys.push(key.clone());
         }
@@ -344,6 +351,28 @@ fn matches_pattern(rel_str: &str, path: &Path, pat: &str) -> bool {
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| n == pat)
+}
+
+fn resolve_safe_target(root: &Path, key: &str, recorded_abs: &Path) -> Result<PathBuf> {
+    if key.starts_with("watch:") {
+        return Ok(recorded_abs.to_path_buf());
+    }
+    let rel = Path::new(key);
+    if rel.is_absolute()
+        || rel.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return Err(SnapError::InvalidInput(format!(
+            "unsafe workspace path key `{key}`"
+        )));
+    }
+    Ok(root.join(rel))
 }
 
 fn normalize_key(rel: &Path) -> String {

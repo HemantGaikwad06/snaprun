@@ -14,12 +14,12 @@
 
 ## Key Features
 
-- **Zero workflow migration:** No `Dockerfile`, no Nix flakes, no VMs. Wrap any command directly in your real workspace.
-- **Fast incremental snapshots:** SHA-256 content-addressed storage (`.snaprun/cas/`) paired with an `(mtime, size)` stat cache so unchanged files are never re-hashed.
+- **Zero workflow migration:** No `Dockerfile`, no Nix flakes, no VMs. Wrap any command (`snaprun run`) or interactive terminal session (`snaprun shell`) directly in your real workspace.
+- **Native OS Copy-on-Write + fast stat cache:** Uses APFS `clonefile` on macOS and Btrfs/XFS `FICLONE` on Linux (falling back cleanly to byte copy), paired with SHA-256 CAS deduplication and an `(mtime, size)` stat cache.
 - **Pure-Rust SQLite B-tree diffing:** Parses SQLite format-3 databases directly (no external `sqlite3` or C dependencies) to report table creations, drops, schema edits, and row count/content changes, plus flags active `-wal` journals.
 - **Surgical rollback:** Undo everything (`snaprun undo`), preview changes first (`--dry-run`), or revert only SQLite databases while keeping code edits (`--db-only`) or vice versa (`--files-only`).
 - **`.snap` repro capsules:** Export any run into a portable, secret-redacted `.snap` JSON bundle (`snaprun capsule export`) to attach directly to bug reports and GitHub Issues.
-- **Agent & CI friendly:** `--json` output on `diff` and `list`, transparent child exit-code passthrough on `run`.
+- **Agent & CI friendly:** `--json` output on `diff` and `list`, transparent child exit-code passthrough on `run` and `shell`.
 
 ---
 
@@ -56,6 +56,9 @@ cargo build --release
 ```bash
 # Wrap any command, migration, install script, or AI coding agent
 snaprun run --label "test-migration" -- npm run migrate
+
+# Start a checkpointed interactive shell session (type `exit` to diff/undo)
+snaprun shell --label "agent-session"
 
 # Watch external files or directories outside the repo (e.g. a local SQLite DB)
 snaprun run --watch ~/.myapp/state.db -- ./agent-task.sh
@@ -108,18 +111,11 @@ logs
 
 ---
 
-## Security & Secret Hygiene
+## Security & Privacy
 
-- Environment diffs store **SHA-256 digests** of variable values during capture so `snaprun` reports which env keys were added, changed, or removed without writing plaintext API keys or tokens into `.snaprun/` or `.snap` capsules.
-
----
-
-## Roadmap
-
-- [x] **v0.1:** CAS snapshots + `(mtime, size)` stat cache, pure-Rust SQLite B-tree diffing, surgical `undo` + `--dry-run`, `--json` output, `.snap` capsules, `gc`
-- [ ] **v0.2:** Native OS Copy-on-Write (`clonefile` on APFS, `FICLONE` on Linux, ReFS block cloning on Windows)
-- [ ] **v0.3:** PostgreSQL / DuckDB local state inspection & interactive shell hook (`snaprun shell`)
-- [ ] **v0.4:** Process & outbound network provenance summary (eBPF / ETW / Endpoint Security)
+- **100% offline:** Zero network libraries, zero telemetry, zero remote connections.
+- **Secret redaction:** Environment tracking stores SHA-256 digests (never plaintext values), and `.snap` capsule export automatically scrubs sensitive filenames (`.env*`, `*.pem`, `*.key`, `*secret*`) and common token/password patterns.
+- **Safe restore:** Refuses symlink traversal and validates workspace paths before restoring or deleting files. See [SECURITY.md](SECURITY.md) for full details.
 
 ---
 
