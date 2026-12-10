@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -68,14 +68,20 @@ pub fn inspect_sqlite(path: &Path) -> Option<SqliteSummary> {
     let page_count = u32::from_be_bytes([header[28], header[29], header[30], header[31]]);
     let schema_cookie = u32::from_be_bytes([header[40], header[41], header[42], header[43]]);
 
-    let wal_present = path
+    let wal_path = path
         .file_name()
         .and_then(|n| n.to_str())
-        .map(|n| path.with_file_name(format!("{n}-wal")))
+        .map(|n| path.with_file_name(format!("{n}-wal")));
+    let wal_present = wal_path
+        .as_ref()
         .and_then(|p| std::fs::metadata(p).ok())
         .is_some_and(|m| m.len() > 0);
+    let wal_pages = wal_path
+        .as_deref()
+        .map(|p| read_wal_committed_pages(p, page_size))
+        .unwrap_or_default();
 
-    let schema_rows = collect_table_records(&mut file, page_size, 1);
+    let schema_rows = collect_table_records(&mut file, &wal_pages, page_size, 1);
     let mut tables = BTreeMap::new();
 
     for payload in schema_rows {
@@ -106,7 +112,7 @@ pub fn inspect_sqlite(path: &Path) -> Option<SqliteSummary> {
             _ => None,
         };
 
-        let records = collect_table_records(&mut file, page_size, rootpage);
+        let records = collect_table_records(&mut file, &wal_pages, page_size, rootpage);
         let mut hasher = Sha256::new();
         for rec in &records {
             hasher.update((rec.len() as u64).to_le_bytes());
@@ -136,9 +142,62 @@ pub fn inspect_sqlite(path: &Path) -> Option<SqliteSummary> {
     })
 }
 
-fn read_page(file: &mut File, page_size: u32, page_num: u32) -> Option<Vec<u8>> {
+/// Parses committed frames from a SQLite `-wal` file so uncheckpointed writes are reflected.
+fn read_wal_committed_pages(wal_path: &Path, expected_page_size: u32) -> HashMap<u32, Vec<u8>> {
+    let mut committed = HashMap::new();
+    let Ok(bytes) = std::fs::read(wal_path) else {
+        return committed;
+    };
+    if bytes.len() < 32 {
+        return committed;
+    }
+    let magic = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    if magic != 0x377f_0682 && magic != 0x377f_0683 {
+        return committed;
+    }
+    let wal_page_size = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+    if wal_page_size != expected_page_size {
+        return committed;
+    }
+    let header_salt1 = &bytes[16..20];
+    let header_salt2 = &bytes[20..24];
+
+    let frame_size = 24 + wal_page_size as usize;
+    let mut pos = 32usize;
+    let mut pending_tx: Vec<(u32, Vec<u8>)> = Vec::new();
+
+    while pos + frame_size <= bytes.len() {
+        let fh = &bytes[pos..pos + 24];
+        if &fh[8..12] != header_salt1 || &fh[12..16] != header_salt2 {
+            break;
+        }
+        let page_num = u32::from_be_bytes([fh[0], fh[1], fh[2], fh[3]]);
+        let commit_db_size = u32::from_be_bytes([fh[4], fh[5], fh[6], fh[7]]);
+        let page_data = bytes[pos + 24..pos + frame_size].to_vec();
+        pending_tx.push((page_num, page_data));
+
+        if commit_db_size > 0 {
+            for (pnum, pdata) in pending_tx.drain(..) {
+                committed.insert(pnum, pdata);
+            }
+        }
+        pos += frame_size;
+    }
+
+    committed
+}
+
+fn read_page(
+    file: &mut File,
+    wal_pages: &HashMap<u32, Vec<u8>>,
+    page_size: u32,
+    page_num: u32,
+) -> Option<Vec<u8>> {
     if page_num == 0 {
         return None;
+    }
+    if let Some(wal_page) = wal_pages.get(&page_num) {
+        return Some(wal_page.clone());
     }
     let offset = (page_num as u64 - 1) * page_size as u64;
     file.seek(SeekFrom::Start(offset)).ok()?;
@@ -148,15 +207,28 @@ fn read_page(file: &mut File, page_size: u32, page_num: u32) -> Option<Vec<u8>> 
 }
 
 /// Walks a SQLite table B-tree and collects inline row record payloads.
-fn collect_table_records(file: &mut File, page_size: u32, rootpage: u32) -> Vec<Vec<u8>> {
+fn collect_table_records(
+    file: &mut File,
+    wal_pages: &HashMap<u32, Vec<u8>>,
+    page_size: u32,
+    rootpage: u32,
+) -> Vec<Vec<u8>> {
     let mut visited = HashSet::new();
     let mut records = Vec::new();
-    walk_btree_page(file, page_size, rootpage, &mut visited, &mut records);
+    walk_btree_page(
+        file,
+        wal_pages,
+        page_size,
+        rootpage,
+        &mut visited,
+        &mut records,
+    );
     records
 }
 
 fn walk_btree_page(
     file: &mut File,
+    wal_pages: &HashMap<u32, Vec<u8>>,
     page_size: u32,
     page_num: u32,
     visited: &mut HashSet<u32>,
@@ -165,7 +237,7 @@ fn walk_btree_page(
     if !visited.insert(page_num) {
         return;
     }
-    let Some(page) = read_page(file, page_size, page_num) else {
+    let Some(page) = read_page(file, wal_pages, page_size, page_num) else {
         return;
     };
     let header_offset = if page_num == 1 { 100 } else { 0 };
@@ -229,10 +301,10 @@ fn walk_btree_page(
                         page[off + 2],
                         page[off + 3],
                     ]);
-                    walk_btree_page(file, page_size, left_child, visited, out);
+                    walk_btree_page(file, wal_pages, page_size, left_child, visited, out);
                 }
             }
-            walk_btree_page(file, page_size, right_child, visited, out);
+            walk_btree_page(file, wal_pages, page_size, right_child, visited, out);
         }
         _ => {}
     }

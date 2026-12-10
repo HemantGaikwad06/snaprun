@@ -43,6 +43,8 @@ pub struct SnapshotEntry {
     /// SHA-256 hex digest in CAS
     pub hash: String,
     pub size: u64,
+    #[serde(default)]
+    pub unix_mode: Option<u32>,
     pub kind: FileKind,
     pub sqlite: Option<SqliteSummary>,
 }
@@ -179,8 +181,8 @@ impl Store {
         Ok(out)
     }
 
-    /// Restores a CAS blob safely to `dest` via atomic temp write + rename.
-    pub fn restore_blob(&self, hash: &str, dest: &Path) -> Result<()> {
+    /// Restores a CAS blob safely to `dest` via atomic temp write + rename, preserving Unix mode bits.
+    pub fn restore_blob(&self, hash: &str, dest: &Path, unix_mode: Option<u32>) -> Result<()> {
         let src = self.blob_path(hash)?;
         if !src.exists() {
             return Err(SnapError::NotFound(format!("missing CAS blob {hash}")));
@@ -195,6 +197,13 @@ impl Store {
         );
         let tmp = dest.with_file_name(tmp_name);
         clone_or_copy(&src, &tmp)?;
+        #[cfg(unix)]
+        if let Some(mode) = unix_mode {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
+        }
+        #[cfg(not(unix))]
+        let _ = unix_mode;
         if let Ok(meta) = fs::symlink_metadata(dest) {
             if meta.file_type().is_symlink() {
                 let _ = fs::remove_file(&tmp);
@@ -283,6 +292,17 @@ pub fn hex_encode(bytes: &[u8]) -> String {
         out.push(HEX[(b & 0x0f) as usize] as char);
     }
     out
+}
+
+pub fn resolve_workspace_root(start: &Path) -> PathBuf {
+    let mut cur = Some(start);
+    while let Some(dir) = cur {
+        if dir.join(SNAPRUN_DIR).is_dir() || dir.join(".git").exists() {
+            return dir.to_path_buf();
+        }
+        cur = dir.parent();
+    }
+    start.to_path_buf()
 }
 
 pub fn generate_run_id() -> String {

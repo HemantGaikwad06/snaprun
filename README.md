@@ -16,7 +16,8 @@
 
 - **Zero workflow migration:** No `Dockerfile`, no Nix flakes, no VMs. Wrap any command (`snaprun run`) or interactive terminal session (`snaprun shell`) directly in your real workspace.
 - **Native OS Copy-on-Write + fast stat cache:** Uses APFS `clonefile` on macOS and Btrfs/XFS `FICLONE` on Linux (falling back cleanly to byte copy), paired with SHA-256 CAS deduplication and an `(mtime, size)` stat cache.
-- **Pure-Rust SQLite B-tree diffing:** Parses SQLite format-3 databases directly (no external `sqlite3` or C dependencies) to report table creations, drops, schema edits, and row count/content changes, plus flags active `-wal` journals.
+- **Pure-Rust SQLite B-tree + WAL diffing:** Parses SQLite format-3 databases and committed `-wal` frames directly (no external `sqlite3` or C dependencies) to report table creations, drops, schema edits, and row count/content changes.
+- **Zero-friction subdirectory detection:** Automatically discovers `.snaprun/` or `.git/` in parent directories (like `git`) and preserves Unix `+x` file permissions across rollback.
 - **Surgical rollback:** Undo everything (`snaprun undo`), preview changes first (`--dry-run`), or revert only SQLite databases while keeping code edits (`--db-only`) or vice versa (`--files-only`).
 - **`.snap` repro capsules:** Export any run into a portable, secret-redacted `.snap` JSON bundle (`snaprun capsule export`) to attach directly to bug reports and GitHub Issues.
 - **Agent & CI friendly:** `--json` output on `diff` and `list`, transparent child exit-code passthrough on `run` and `shell`.

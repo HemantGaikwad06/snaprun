@@ -11,7 +11,7 @@ use snaprun::error::Result;
 use snaprun::gc::collect_garbage;
 use snaprun::runner::{execute_run, execute_shell};
 use snaprun::snapshot::restore_snapshot;
-use snaprun::store::{RunStatus, Store};
+use snaprun::store::{resolve_workspace_root, RunStatus, Store};
 
 fn main() {
     match run_cli() {
@@ -31,7 +31,7 @@ fn run_cli() -> Result<i32> {
     let cli = Cli::parse();
     let root = match cli.root {
         Some(p) => p,
-        None => std::env::current_dir()?,
+        None => resolve_workspace_root(&std::env::current_dir()?),
     };
 
     if let Commands::Capsule(args) = &cli.command {

@@ -152,7 +152,7 @@ pub fn restore_snapshot(
             .is_some_and(|p| p.hash == pre_entry.hash && target.exists());
         if !unchanged {
             if !dry_run {
-                store.restore_blob(&pre_entry.hash, &target)?;
+                store.restore_blob(&pre_entry.hash, &target, pre_entry.unix_mode)?;
             }
             restored_keys.push(key.clone());
         }
@@ -181,6 +181,13 @@ fn build_entry(
 ) -> Result<SnapshotEntry> {
     let meta = fs::metadata(path)?;
     let size = meta.len();
+    #[cfg(unix)]
+    let unix_mode = {
+        use std::os::unix::fs::PermissionsExt;
+        Some(meta.permissions().mode())
+    };
+    #[cfg(not(unix))]
+    let unix_mode: Option<u32> = None;
     let mtime_nanos = meta
         .modified()
         .ok()
@@ -199,6 +206,7 @@ fn build_entry(
                 abs_path: path.to_path_buf(),
                 hash: cached.hash.clone(),
                 size,
+                unix_mode,
                 kind: cached.kind.clone(),
                 sqlite: cached.sqlite.clone(),
             });
@@ -229,6 +237,7 @@ fn build_entry(
         abs_path: path.to_path_buf(),
         hash,
         size: actual_size,
+        unix_mode,
         kind,
         sqlite,
     })

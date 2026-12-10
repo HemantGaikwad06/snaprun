@@ -389,3 +389,41 @@ fn security_redacts_secrets_and_blocks_traversal() {
     assert!(cap_text.contains("[redacted: sensitive file]"));
     assert!(cap_text.contains("[REDACTED]"));
 }
+
+#[test]
+fn sqlite_wal_overlay_and_root_discovery_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    // 1. Subdirectory root discovery walks up to `.snaprun`
+    let _store = Store::open(root).unwrap();
+    let nested = root.join("src/api/v1");
+    fs::create_dir_all(&nested).unwrap();
+    assert_eq!(snaprun::store::resolve_workspace_root(&nested), root);
+
+    // 2. Uncheckpointed WAL frame overrides page 2 of app.db
+    let db_path = root.join("wal_app.db");
+    let wal_path = root.join("wal_app.db-wal");
+    let base_db = build_test_sqlite(&["alice"]);
+    let updated_db = build_test_sqlite(&["alice", "bob", "charlie"]);
+    fs::write(&db_path, &base_db).unwrap();
+
+    // Construct a minimal valid SQLite WAL header (32B) + 1 committed frame (24B + 4096B) for page 2
+    let mut wal = vec![0u8; 32 + 24 + 4096];
+    wal[0..4].copy_from_slice(&0x377f_0682u32.to_be_bytes());
+    wal[8..12].copy_from_slice(&4096u32.to_be_bytes());
+    wal[16..20].copy_from_slice(&0x1122_3344u32.to_be_bytes()); // salt1
+    wal[20..24].copy_from_slice(&0x5566_7788u32.to_be_bytes()); // salt2
+
+    // Frame header at offset 32: page_num=2, commit_db_size=2, salt1, salt2
+    wal[32..36].copy_from_slice(&2u32.to_be_bytes());
+    wal[36..40].copy_from_slice(&2u32.to_be_bytes());
+    wal[40..44].copy_from_slice(&0x1122_3344u32.to_be_bytes());
+    wal[44..48].copy_from_slice(&0x5566_7788u32.to_be_bytes());
+    wal[56..56 + 4096].copy_from_slice(&updated_db[4096..8192]);
+    fs::write(&wal_path, &wal).unwrap();
+
+    let summary = inspect_sqlite(&db_path).unwrap();
+    assert!(summary.wal_present);
+    assert_eq!(summary.tables["users"].row_count, 3);
+}
