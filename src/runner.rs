@@ -21,6 +21,7 @@ pub fn execute_run(
     cmd: &[String],
     label: Option<String>,
     watch_paths: &[PathBuf],
+    include_all: bool,
 ) -> Result<RunOutcome> {
     if cmd.is_empty() {
         return Err(SnapError::InvalidInput("missing command after `--`".into()));
@@ -29,15 +30,21 @@ pub fn execute_run(
     let id = generate_run_id();
     let started_at = Utc::now();
     let env_before = capture_env_digests();
-    let pre_snapshot = capture_snapshot(store, watch_paths)?;
+    let pre_snapshot = capture_snapshot(store, watch_paths, include_all)?;
 
     let status = spawn_command(store.root(), cmd)?;
     let exit_code = status.code().unwrap_or(1);
     let finished_at = Utc::now();
 
     let env_after = capture_env_digests();
-    let post_snapshot = capture_snapshot(store, watch_paths)?;
-    let diff = compute_diff(store, &pre_snapshot, &post_snapshot, &env_before, &env_after);
+    let post_snapshot = capture_snapshot(store, watch_paths, include_all)?;
+    let diff = compute_diff(
+        store,
+        &pre_snapshot,
+        &post_snapshot,
+        &env_before,
+        &env_after,
+    );
 
     let record = RunRecord {
         id: id.clone(),

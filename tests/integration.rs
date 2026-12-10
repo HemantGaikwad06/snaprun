@@ -128,11 +128,7 @@ fn sqlite_inspector_reads_tables_and_row_counts() {
     let summary = inspect_sqlite(&db_path).expect("valid sqlite file");
     let users = summary.tables.get("users").expect("users table present");
     assert_eq!(users.row_count, 2);
-    assert!(users
-        .sql
-        .as_deref()
-        .unwrap()
-        .contains("CREATE TABLE users"));
+    assert!(users.sql.as_deref().unwrap().contains("CREATE TABLE users"));
 }
 
 #[test]
@@ -149,7 +145,7 @@ fn snapshot_diff_and_surgical_undo_roundtrip() {
     fs::write(&db_path, build_test_sqlite(&["alice"])).unwrap();
 
     let store = Store::open(root).unwrap();
-    let pre = capture_snapshot(&store, &[]).unwrap();
+    let pre = capture_snapshot(&store, &[], false).unwrap();
 
     // Mutate workspace: edit config, delete old.txt, create new.txt, insert DB row
     fs::write(&code_path, "mode=broken\n").unwrap();
@@ -157,7 +153,7 @@ fn snapshot_diff_and_surgical_undo_roundtrip() {
     fs::write(root.join("new.txt"), "temp artifact\n").unwrap();
     fs::write(&db_path, build_test_sqlite(&["alice", "bob", "charlie"])).unwrap();
 
-    let post = capture_snapshot(&store, &[]).unwrap();
+    let post = capture_snapshot(&store, &[], false).unwrap();
     let diff = compute_diff(&store, &pre, &post, &BTreeMap::new(), &BTreeMap::new());
 
     assert!(diff
@@ -181,15 +177,22 @@ fn snapshot_diff_and_surgical_undo_roundtrip() {
     assert_eq!(db_diff.table_deltas[0].table, "users");
     assert_eq!(db_diff.table_deltas[0].row_delta, 2);
 
+    // Dry-run undo previews changes without mutating disk
+    let dry = restore_snapshot(&store, &pre, &post, false, false, true).unwrap();
+    assert_eq!(dry.deleted, 1);
+    assert_eq!(dry.restored, 3);
+    assert!(root.join("new.txt").exists());
+    assert_eq!(fs::read_to_string(&code_path).unwrap(), "mode=broken\n");
+
     // Surgical rollback: revert ONLY the database, keep file edits
-    restore_snapshot(&store, &pre, &post, false, true).unwrap();
+    restore_snapshot(&store, &pre, &post, false, true, false).unwrap();
     let restored_db = inspect_sqlite(&db_path).unwrap();
     assert_eq!(restored_db.tables["users"].row_count, 1);
     assert_eq!(fs::read_to_string(&code_path).unwrap(), "mode=broken\n");
     assert!(root.join("new.txt").exists());
 
     // Now full rollback from pre -> post restores files too
-    restore_snapshot(&store, &pre, &post, false, false).unwrap();
+    restore_snapshot(&store, &pre, &post, false, false, false).unwrap();
     assert_eq!(fs::read_to_string(&code_path).unwrap(), "mode=safe\n");
     assert_eq!(fs::read_to_string(&doomed_path).unwrap(), "keep me\n");
     assert!(!root.join("new.txt").exists());
@@ -202,9 +205,9 @@ fn capsule_export_and_gc_work() {
     fs::write(root.join("hello.txt"), "v1\n").unwrap();
 
     let store = Store::open(root).unwrap();
-    let pre = capture_snapshot(&store, &[]).unwrap();
+    let pre = capture_snapshot(&store, &[], false).unwrap();
     fs::write(root.join("hello.txt"), "v2\n").unwrap();
-    let post = capture_snapshot(&store, &[]).unwrap();
+    let post = capture_snapshot(&store, &[], false).unwrap();
     let diff = compute_diff(&store, &pre, &post, &BTreeMap::new(), &BTreeMap::new());
 
     let rec = snaprun::store::RunRecord {
@@ -233,4 +236,96 @@ fn capsule_export_and_gc_work() {
     let gc = collect_garbage(&store, 0).unwrap();
     assert_eq!(gc.runs_removed, 1);
     assert!(gc.blobs_removed >= 2);
+}
+
+#[test]
+fn stat_cache_and_ignore_rules_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+    fs::write(root.join("node_modules/pkg/index.js"), "ignored").unwrap();
+    fs::write(root.join("app.rs"), "fn main() {}\n").unwrap();
+
+    let store = Store::open(root).unwrap();
+    let snap1 = capture_snapshot(&store, &[], false).unwrap();
+    assert!(snap1.entries.contains_key("app.rs"));
+    assert!(!snap1.entries.contains_key("node_modules/pkg/index.js"));
+    assert!(root.join(".snaprun/stat_cache.json").exists());
+
+    // Passing include_all captures default-ignored directories too
+    let snap_all = capture_snapshot(&store, &[], true).unwrap();
+    assert!(snap_all.entries.contains_key("node_modules/pkg/index.js"));
+}
+
+#[test]
+fn cli_binary_end_to_end_json_and_dry_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("data.txt"), "before\n").unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_snaprun");
+    let script_cmd = if cfg!(windows) {
+        vec!["cmd", "/C", "echo after > data.txt"]
+    } else {
+        vec!["sh", "-c", "echo after > data.txt"]
+    };
+
+    let run_out = std::process::Command::new(bin)
+        .arg("--root")
+        .arg(root)
+        .arg("run")
+        .arg("--label")
+        .arg("e2e")
+        .arg("--")
+        .args(&script_cmd)
+        .output()
+        .unwrap();
+    assert!(run_out.status.success());
+
+    let list_out = std::process::Command::new(bin)
+        .arg("--root")
+        .arg(root)
+        .arg("list")
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(list_out.status.success());
+    let list_json = String::from_utf8_lossy(&list_out.stdout);
+    assert!(list_json.contains("\"label\": \"e2e\""));
+
+    let diff_out = std::process::Command::new(bin)
+        .arg("--root")
+        .arg(root)
+        .arg("diff")
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(diff_out.status.success());
+    let diff_json = String::from_utf8_lossy(&diff_out.stdout);
+    assert!(diff_json.contains("data.txt"));
+
+    let dry_out = std::process::Command::new(bin)
+        .arg("--root")
+        .arg(root)
+        .arg("undo")
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(dry_out.status.success());
+    assert!(fs::read_to_string(root.join("data.txt"))
+        .unwrap()
+        .contains("after"));
+
+    let undo_out = std::process::Command::new(bin)
+        .arg("--root")
+        .arg(root)
+        .arg("undo")
+        .output()
+        .unwrap();
+    assert!(undo_out.status.success());
+    assert_eq!(
+        fs::read_to_string(root.join("data.txt")).unwrap(),
+        "before\n"
+    );
 }

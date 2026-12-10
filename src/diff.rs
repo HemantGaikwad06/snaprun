@@ -40,6 +40,8 @@ pub struct TableDelta {
 pub struct DatabaseDiff {
     pub key: String,
     pub status: ChangeKind,
+    #[serde(default)]
+    pub wal_present: bool,
     pub table_deltas: Vec<TableDelta>,
 }
 
@@ -97,7 +99,12 @@ pub fn compute_diff(
             }
             (Some(before), None) => {
                 if before.kind == FileKind::SqliteDb {
-                    database_diffs.push(diff_database(key, ChangeKind::Deleted, Some(before), None));
+                    database_diffs.push(diff_database(
+                        key,
+                        ChangeKind::Deleted,
+                        Some(before),
+                        None,
+                    ));
                 }
                 file_changes.push(FileChange {
                     key: key.clone(),
@@ -118,8 +125,7 @@ pub fn compute_diff(
                         Some(after),
                     ));
                 }
-                let (lines_added, lines_removed, patch) =
-                    compute_text_patch(store, before, after);
+                let (lines_added, lines_removed, patch) = compute_text_patch(store, before, after);
                 file_changes.push(FileChange {
                     key: key.clone(),
                     kind: ChangeKind::Modified,
@@ -149,9 +155,7 @@ fn diff_database(
     before: Option<&SnapshotEntry>,
     after: Option<&SnapshotEntry>,
 ) -> DatabaseDiff {
-    let before_tables = before
-        .and_then(|e| e.sqlite.as_ref())
-        .map(|s| &s.tables);
+    let before_tables = before.and_then(|e| e.sqlite.as_ref()).map(|s| &s.tables);
     let after_tables = after.and_then(|e| e.sqlite.as_ref()).map(|s| &s.tables);
 
     let mut table_names = BTreeSet::new();
@@ -201,9 +205,17 @@ fn diff_database(
         }
     }
 
+    let wal_present = after
+        .and_then(|e| e.sqlite.as_ref())
+        .is_some_and(|s| s.wal_present)
+        || before
+            .and_then(|e| e.sqlite.as_ref())
+            .is_some_and(|s| s.wal_present);
+
     DatabaseDiff {
         key: key.to_string(),
         status,
+        wal_present,
         table_deltas,
     }
 }
@@ -219,11 +231,7 @@ fn text_preview_created(store: &Store, entry: &SnapshotEntry) -> (usize, Option<
         return (0, None);
     };
     let lines = text.lines().count();
-    let patch: String = text
-        .lines()
-        .take(50)
-        .map(|l| format!("+{l}\n"))
-        .collect();
+    let patch: String = text.lines().take(50).map(|l| format!("+{l}\n")).collect();
     (lines, if patch.is_empty() { None } else { Some(patch) })
 }
 
@@ -266,13 +274,18 @@ fn compute_text_patch(
         .header(&format!("a/{}", before.key), &format!("b/{}", after.key))
         .to_string();
 
-    (added, removed, if unified.is_empty() { None } else { Some(unified) })
+    (
+        added,
+        removed,
+        if unified.is_empty() {
+            None
+        } else {
+            Some(unified)
+        },
+    )
 }
 
-fn diff_env(
-    before: &BTreeMap<String, String>,
-    after: &BTreeMap<String, String>,
-) -> EnvDelta {
+fn diff_env(before: &BTreeMap<String, String>, after: &BTreeMap<String, String>) -> EnvDelta {
     let mut added_keys = Vec::new();
     let mut removed_keys = Vec::new();
     let mut changed_keys = Vec::new();
@@ -299,7 +312,10 @@ fn diff_env(
 
 pub fn print_diff_summary(diff: &SemanticDiff, show_patch: bool) {
     if diff.is_empty() {
-        println!("{}", "  No workspace or database changes detected.".dimmed());
+        println!(
+            "{}",
+            "  No workspace or database changes detected.".dimmed()
+        );
         return;
     }
 
@@ -357,9 +373,19 @@ pub fn print_diff_summary(diff: &SemanticDiff, show_patch: bool) {
     if !diff.database_diffs.is_empty() {
         println!("  {}", "Databases (SQLite):".bold());
         for db in &diff.database_diffs {
-            println!("    {} {}", "DB".cyan().bold(), db.key);
+            let wal_note = if db.wal_present {
+                " [WAL active: uncheckpointed writes may live in -wal]"
+                    .yellow()
+                    .to_string()
+            } else {
+                String::new()
+            };
+            println!("    {} {}{}", "DB".cyan().bold(), db.key, wal_note);
             if db.table_deltas.is_empty() {
-                println!("      {}", "(metadata/header changed; table rows unchanged)".dimmed());
+                println!(
+                    "      {}",
+                    "(metadata/header changed; table rows unchanged)".dimmed()
+                );
             }
             for td in &db.table_deltas {
                 let schema_note = if td.schema_changed { " [schema]" } else { "" };
@@ -373,6 +399,20 @@ pub fn print_diff_summary(diff: &SemanticDiff, show_patch: bool) {
                     schema_note.yellow()
                 );
             }
+        }
+    }
+
+    let env = &diff.env_delta;
+    if !env.added_keys.is_empty() || !env.changed_keys.is_empty() || !env.removed_keys.is_empty() {
+        println!("  {}", "Environment (keys only):".bold());
+        for k in &env.added_keys {
+            println!("    {} {k}", "+".green().bold());
+        }
+        for k in &env.changed_keys {
+            println!("    {} {k}", "~".yellow().bold());
+        }
+        for k in &env.removed_keys {
+            println!("    {} {k}", "-".red().bold());
         }
     }
 }

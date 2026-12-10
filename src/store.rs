@@ -14,6 +14,18 @@ use crate::sqlite_inspect::SqliteSummary;
 const SNAPRUN_DIR: &str = ".snaprun";
 const CAS_DIR: &str = "cas";
 const RUNS_DIR: &str = "runs";
+const STAT_CACHE_FILE: &str = "stat_cache.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StatCacheEntry {
+    pub size: u64,
+    pub mtime_nanos: u128,
+    pub hash: String,
+    pub kind: FileKind,
+    pub sqlite: Option<SqliteSummary>,
+}
+
+pub type StatCache = BTreeMap<String, StatCacheEntry>;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum FileKind {
@@ -99,6 +111,29 @@ impl Store {
         Ok(self.cas_dir().join(&hash[..2]).join(hash))
     }
 
+    pub fn blob_exists(&self, hash: &str) -> bool {
+        self.blob_path(hash).is_ok_and(|p| p.is_file())
+    }
+
+    pub fn load_stat_cache(&self) -> StatCache {
+        let path = self.snap_dir.join(STAT_CACHE_FILE);
+        fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<StatCache>(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_stat_cache(&self, cache: &StatCache) -> Result<()> {
+        let path = self.snap_dir.join(STAT_CACHE_FILE);
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, serde_json::to_vec(cache)?)?;
+        if path.exists() {
+            let _ = fs::remove_file(&path);
+        }
+        fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
     /// Streams a file into the content-addressed store, returning `(sha256_hex, byte_len)`.
     pub fn store_file(&self, src: &Path) -> Result<(String, u64)> {
         let mut file = File::open(src)?;
@@ -155,9 +190,7 @@ impl Store {
         let tmp_name = format!(
             ".snaprun_restore_{}_{}",
             std::process::id(),
-            dest.file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("file")
+            dest.file_name().and_then(|n| n.to_str()).unwrap_or("file")
         );
         let tmp = dest.with_file_name(tmp_name);
         let mut reader = File::open(&src)?;
@@ -166,7 +199,8 @@ impl Store {
         writer.flush()?;
         drop(writer);
         if dest.exists() {
-            // Remove read-only attribute if needed before replacing on Windows
+            #[cfg(windows)]
+            #[allow(clippy::permissions_set_readonly_false)]
             if let Ok(meta) = fs::metadata(dest) {
                 let mut perms = meta.permissions();
                 if perms.readonly() {
@@ -213,7 +247,11 @@ impl Store {
                 }
             }
         }
-        runs.sort_by(|a, b| b.started_at.cmp(&a.started_at).then_with(|| b.id.cmp(&a.id)));
+        runs.sort_by(|a, b| {
+            b.started_at
+                .cmp(&a.started_at)
+                .then_with(|| b.id.cmp(&a.id))
+        });
         Ok(runs)
     }
 

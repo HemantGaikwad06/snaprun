@@ -45,7 +45,7 @@ fn run_cli() -> Result<i32> {
 
     match cli.command {
         Commands::Run(args) => {
-            let outcome = execute_run(&store, &args.cmd, args.label, &args.watch)?;
+            let outcome = execute_run(&store, &args.cmd, args.label, &args.watch, args.all)?;
             Ok(outcome.record.exit_code)
         }
         Commands::Diff(args) => {
@@ -53,13 +53,17 @@ fn run_cli() -> Result<i32> {
                 Some(id) => store.load_run(&id)?,
                 None => store.latest_run(false)?,
             };
-            println!(
-                "{} {} — `{}`",
-                "Run".cyan().bold(),
-                record.id.bold(),
-                record.command.join(" ")
-            );
-            print_diff_summary(&record.diff, args.patch);
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&record.diff)?);
+            } else {
+                println!(
+                    "{} {} — `{}`",
+                    "Run".cyan().bold(),
+                    record.id.bold(),
+                    record.command.join(" ")
+                );
+                print_diff_summary(&record.diff, args.patch);
+            }
             Ok(0)
         }
         Commands::Undo(args) => {
@@ -73,29 +77,72 @@ fn run_cli() -> Result<i32> {
                 &record.post_snapshot,
                 args.files_only,
                 args.db_only,
+                args.dry_run,
             )?;
-            record.status = if args.files_only || args.db_only {
-                RunStatus::PartiallyReverted
+            if args.dry_run {
+                println!(
+                    "{} Dry run for {} — would restore {} files and remove {} created files:",
+                    "•".cyan().bold(),
+                    record.id.bold(),
+                    report.restored,
+                    report.deleted
+                );
+                for key in &report.restored_keys {
+                    println!("    ~ restore {key}");
+                }
+                for key in &report.deleted_keys {
+                    println!("    - remove  {key}");
+                }
             } else {
-                RunStatus::Reverted
-            };
-            store.save_run(&record)?;
-            println!(
-                "{} Reverted run {} ({} files restored, {} created files removed)",
-                "✓".green().bold(),
-                record.id.bold(),
-                report.restored,
-                report.deleted
-            );
+                record.status = if args.files_only || args.db_only {
+                    RunStatus::PartiallyReverted
+                } else {
+                    RunStatus::Reverted
+                };
+                store.save_run(&record)?;
+                println!(
+                    "{} Reverted run {} ({} files restored, {} created files removed)",
+                    "✓".green().bold(),
+                    record.id.bold(),
+                    report.restored,
+                    report.deleted
+                );
+            }
             Ok(0)
         }
         Commands::List(args) => {
-            let runs = store.list_runs()?;
+            let runs: Vec<_> = store.list_runs()?.into_iter().take(args.limit).collect();
+            if args.json {
+                #[derive(serde::Serialize)]
+                struct ListRow<'a> {
+                    id: &'a str,
+                    status: &'a RunStatus,
+                    exit_code: i32,
+                    label: Option<&'a str>,
+                    command: &'a [String],
+                    files_changed: usize,
+                    dbs_changed: usize,
+                }
+                let summary: Vec<_> = runs
+                    .iter()
+                    .map(|r| ListRow {
+                        id: &r.id,
+                        status: &r.status,
+                        exit_code: r.exit_code,
+                        label: r.label.as_deref(),
+                        command: &r.command,
+                        files_changed: r.diff.file_changes.len(),
+                        dbs_changed: r.diff.database_diffs.len(),
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&summary)?);
+                return Ok(0);
+            }
             if runs.is_empty() {
                 println!("{}", "No runs recorded in this workspace yet.".dimmed());
                 return Ok(0);
             }
-            for rec in runs.into_iter().take(args.limit) {
+            for rec in runs {
                 let status = match rec.status {
                     RunStatus::Active => "active".green(),
                     RunStatus::Reverted => "reverted".dimmed(),

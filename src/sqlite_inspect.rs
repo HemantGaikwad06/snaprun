@@ -174,7 +174,8 @@ fn walk_btree_page(
     }
 
     let page_type = page[header_offset];
-    let cell_count = u16::from_be_bytes([page[header_offset + 3], page[header_offset + 4]]) as usize;
+    let cell_count =
+        u16::from_be_bytes([page[header_offset + 3], page[header_offset + 4]]) as usize;
 
     match page_type {
         0x0d => {
@@ -184,10 +185,8 @@ fn walk_btree_page(
                 return;
             }
             for i in 0..cell_count {
-                let off = u16::from_be_bytes([
-                    page[ptr_start + i * 2],
-                    page[ptr_start + i * 2 + 1],
-                ]) as usize;
+                let off = u16::from_be_bytes([page[ptr_start + i * 2], page[ptr_start + i * 2 + 1]])
+                    as usize;
                 if off >= page.len() {
                     continue;
                 }
@@ -221,13 +220,15 @@ fn walk_btree_page(
                 return;
             }
             for i in 0..cell_count {
-                let off = u16::from_be_bytes([
-                    page[ptr_start + i * 2],
-                    page[ptr_start + i * 2 + 1],
-                ]) as usize;
+                let off = u16::from_be_bytes([page[ptr_start + i * 2], page[ptr_start + i * 2 + 1]])
+                    as usize;
                 if off + 4 <= page.len() {
-                    let left_child =
-                        u32::from_be_bytes([page[off], page[off + 1], page[off + 2], page[off + 3]]);
+                    let left_child = u32::from_be_bytes([
+                        page[off],
+                        page[off + 1],
+                        page[off + 2],
+                        page[off + 3],
+                    ]);
                     walk_btree_page(file, page_size, left_child, visited, out);
                 }
             }
@@ -275,7 +276,7 @@ fn decode_record(payload: &[u8]) -> Vec<FieldValue> {
         let (val, len) = match stype {
             0 => (FieldValue::Null, 0),
             1 => {
-                if data_pos + 1 <= payload.len() {
+                if data_pos < payload.len() {
                     (FieldValue::Int(payload[data_pos] as i8 as i64), 1)
                 } else {
                     (FieldValue::Other, 0)
@@ -291,7 +292,11 @@ fn decode_record(payload: &[u8]) -> Vec<FieldValue> {
             }
             3 => {
                 if data_pos + 3 <= payload.len() {
-                    let sign = if payload[data_pos] & 0x80 != 0 { 0xff } else { 0x00 };
+                    let sign = if payload[data_pos] & 0x80 != 0 {
+                        0xff
+                    } else {
+                        0x00
+                    };
                     let v = i32::from_be_bytes([
                         sign,
                         payload[data_pos],
@@ -318,7 +323,11 @@ fn decode_record(payload: &[u8]) -> Vec<FieldValue> {
             }
             5 => {
                 if data_pos + 6 <= payload.len() {
-                    let sign = if payload[data_pos] & 0x80 != 0 { 0xff } else { 0x00 };
+                    let sign = if payload[data_pos] & 0x80 != 0 {
+                        0xff
+                    } else {
+                        0x00
+                    };
                     let v = i64::from_be_bytes([
                         sign,
                         sign,

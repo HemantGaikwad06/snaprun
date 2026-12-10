@@ -43,6 +43,10 @@ pub struct RunArgs {
     #[arg(long, short)]
     pub watch: Vec<PathBuf>,
 
+    /// Include default-ignored build/dependency folders (target, node_modules, .venv, dist)
+    #[arg(long)]
+    pub all: bool,
+
     /// Command and arguments to execute (after --)
     #[arg(last = true, required = true)]
     pub cmd: Vec<String>,
@@ -56,6 +60,10 @@ pub struct DiffArgs {
     /// Include line-level unified hunks for modified text files
     #[arg(long)]
     pub patch: bool,
+
+    /// Emit machine-readable JSON output
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Args, Debug)]
@@ -70,6 +78,10 @@ pub struct UndoArgs {
     /// Restore only SQLite database files (keep other file edits)
     #[arg(long, conflicts_with = "files_only")]
     pub db_only: bool,
+
+    /// Preview files that would be restored or deleted without writing to disk
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(Args, Debug)]
@@ -77,6 +89,10 @@ pub struct ListArgs {
     /// Maximum number of runs to display
     #[arg(long, short, default_value_t = 20)]
     pub limit: usize,
+
+    /// Emit machine-readable JSON output
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Args, Debug)]

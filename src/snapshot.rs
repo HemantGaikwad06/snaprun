@@ -1,23 +1,39 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use chrono::Utc;
 use walkdir::WalkDir;
 
 use crate::error::Result;
 use crate::sqlite_inspect::{inspect_sqlite, is_sqlite_file};
-use crate::store::{FileKind, SnapshotEntry, StateSnapshot, Store};
+use crate::store::{FileKind, SnapshotEntry, StatCache, StatCacheEntry, StateSnapshot, Store};
+
+const DEFAULT_ARTIFACT_IGNORES: &[&str] = &[
+    "target",
+    "node_modules",
+    ".venv",
+    "__pycache__",
+    ".pytest_cache",
+    ".next",
+    "dist",
+];
 
 /// Captures a full state snapshot of the workspace and any `--watch` paths.
-pub fn capture_snapshot(store: &Store, watch_paths: &[PathBuf]) -> Result<StateSnapshot> {
+pub fn capture_snapshot(
+    store: &Store,
+    watch_paths: &[PathBuf],
+    include_all: bool,
+) -> Result<StateSnapshot> {
     let mut entries = BTreeMap::new();
-    let custom_ignores = load_snapignore(store.root());
+    let ignore_rules = IgnoreRules::load(store.root(), include_all);
+    let mut stat_cache = store.load_stat_cache();
 
     for entry in WalkDir::new(store.root())
         .follow_links(false)
         .into_iter()
-        .filter_entry(|e| !should_ignore(store.root(), e.path(), &custom_ignores))
+        .filter_entry(|e| !ignore_rules.is_ignored(store.root(), e.path()))
     {
         let entry = match entry {
             Ok(e) => e,
@@ -31,7 +47,7 @@ pub fn capture_snapshot(store: &Store, watch_paths: &[PathBuf]) -> Result<StateS
             continue;
         };
         let key = normalize_key(rel);
-        if let Ok(snap_entry) = build_entry(store, key.clone(), &path) {
+        if let Ok(snap_entry) = build_entry(store, &mut stat_cache, key.clone(), &path) {
             entries.insert(key, snap_entry);
         }
     }
@@ -47,12 +63,16 @@ pub fn capture_snapshot(store: &Store, watch_paths: &[PathBuf]) -> Result<StateS
                 .and_then(|n| n.to_str())
                 .unwrap_or("file");
             let key = format!("watch:{idx}/{name}");
-            if let Ok(snap_entry) = build_entry(store, key.clone(), &canonical) {
+            if let Ok(snap_entry) = build_entry(store, &mut stat_cache, key.clone(), &canonical) {
                 entries.insert(key, snap_entry);
             }
-            capture_sqlite_sidecars(store, idx, &canonical, &mut entries);
+            capture_sqlite_sidecars(store, &mut stat_cache, idx, &canonical, &mut entries);
         } else if canonical.is_dir() {
-            for entry in WalkDir::new(&canonical).follow_links(false).into_iter().flatten() {
+            for entry in WalkDir::new(&canonical)
+                .follow_links(false)
+                .into_iter()
+                .flatten()
+            {
                 if !entry.file_type().is_file() {
                     continue;
                 }
@@ -61,12 +81,14 @@ pub fn capture_snapshot(store: &Store, watch_paths: &[PathBuf]) -> Result<StateS
                     continue;
                 };
                 let key = format!("watch:{idx}/{}", normalize_key(rel));
-                if let Ok(snap_entry) = build_entry(store, key.clone(), &path) {
+                if let Ok(snap_entry) = build_entry(store, &mut stat_cache, key.clone(), &path) {
                     entries.insert(key, snap_entry);
                 }
             }
         }
     }
+
+    let _ = store.save_stat_cache(&stat_cache);
 
     Ok(StateSnapshot {
         created_at: Utc::now(),
@@ -81,12 +103,14 @@ pub fn restore_snapshot(
     post: &StateSnapshot,
     files_only: bool,
     db_only: bool,
+    dry_run: bool,
 ) -> Result<RestoreReport> {
-    let mut restored = 0usize;
-    let mut deleted = 0usize;
+    let mut restored_keys = Vec::new();
+    let mut deleted_keys = Vec::new();
 
     let should_touch = |key: &str, entry: &SnapshotEntry| -> bool {
-        let is_db_related = entry.kind == FileKind::SqliteDb || is_sqlite_sidecar_key(key, pre, post);
+        let is_db_related =
+            entry.kind == FileKind::SqliteDb || is_sqlite_sidecar_key(key, pre, post);
         if files_only {
             !is_db_related
         } else if db_only {
@@ -98,12 +122,15 @@ pub fn restore_snapshot(
 
     // 1. Delete files created during the run
     for (key, post_entry) in &post.entries {
-        if !pre.entries.contains_key(key) && should_touch(key, post_entry) {
-            if post_entry.abs_path.exists() {
+        if !pre.entries.contains_key(key)
+            && should_touch(key, post_entry)
+            && post_entry.abs_path.exists()
+        {
+            if !dry_run {
                 fs::remove_file(&post_entry.abs_path)?;
-                deleted += 1;
                 prune_empty_parents(&post_entry.abs_path, store.root());
             }
+            deleted_keys.push(key.clone());
         }
     }
 
@@ -117,32 +144,84 @@ pub fn restore_snapshot(
             .get(key)
             .is_some_and(|p| p.hash == pre_entry.hash && pre_entry.abs_path.exists());
         if !unchanged {
-            store.restore_blob(&pre_entry.hash, &pre_entry.abs_path)?;
-            restored += 1;
+            if !dry_run {
+                store.restore_blob(&pre_entry.hash, &pre_entry.abs_path)?;
+            }
+            restored_keys.push(key.clone());
         }
     }
 
-    Ok(RestoreReport { restored, deleted })
+    Ok(RestoreReport {
+        restored: restored_keys.len(),
+        deleted: deleted_keys.len(),
+        restored_keys,
+        deleted_keys,
+    })
 }
 
 pub struct RestoreReport {
     pub restored: usize,
     pub deleted: usize,
+    pub restored_keys: Vec<String>,
+    pub deleted_keys: Vec<String>,
 }
 
-fn build_entry(store: &Store, key: String, path: &Path) -> Result<SnapshotEntry> {
-    let (hash, size) = store.store_file(path)?;
+fn build_entry(
+    store: &Store,
+    stat_cache: &mut StatCache,
+    key: String,
+    path: &Path,
+) -> Result<SnapshotEntry> {
+    let meta = fs::metadata(path)?;
+    let size = meta.len();
+    let mtime_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+
+    if let Some(cached) = stat_cache.get(&key) {
+        if cached.size == size
+            && cached.mtime_nanos == mtime_nanos
+            && mtime_nanos > 0
+            && store.blob_exists(&cached.hash)
+        {
+            return Ok(SnapshotEntry {
+                key,
+                abs_path: path.to_path_buf(),
+                hash: cached.hash.clone(),
+                size,
+                kind: cached.kind.clone(),
+                sqlite: cached.sqlite.clone(),
+            });
+        }
+    }
+
+    let (hash, actual_size) = store.store_file(path)?;
     let is_sqlite = is_sqlite_file(path);
     let (kind, sqlite) = if is_sqlite {
         (FileKind::SqliteDb, inspect_sqlite(path))
     } else {
         (FileKind::Regular, None)
     };
+
+    stat_cache.insert(
+        key.clone(),
+        StatCacheEntry {
+            size: actual_size,
+            mtime_nanos,
+            hash: hash.clone(),
+            kind: kind.clone(),
+            sqlite: sqlite.clone(),
+        },
+    );
+
     Ok(SnapshotEntry {
         key,
         abs_path: path.to_path_buf(),
         hash,
-        size,
+        size: actual_size,
         kind,
         sqlite,
     })
@@ -150,6 +229,7 @@ fn build_entry(store: &Store, key: String, path: &Path) -> Result<SnapshotEntry>
 
 fn capture_sqlite_sidecars(
     store: &Store,
+    stat_cache: &mut StatCache,
     watch_idx: usize,
     base: &Path,
     entries: &mut BTreeMap<String, SnapshotEntry>,
@@ -161,7 +241,7 @@ fn capture_sqlite_sidecars(
         let sidecar = base.with_file_name(format!("{name}{suffix}"));
         if sidecar.is_file() {
             let key = format!("watch:{watch_idx}/{name}{suffix}");
-            if let Ok(entry) = build_entry(store, key.clone(), &sidecar) {
+            if let Ok(entry) = build_entry(store, stat_cache, key.clone(), &sidecar) {
                 entries.insert(key, entry);
             }
         }
@@ -187,41 +267,83 @@ fn is_sqlite_sidecar_key(key: &str, pre: &StateSnapshot, post: &StateSnapshot) -
     false
 }
 
-fn load_snapignore(root: &Path) -> Vec<String> {
-    let path = root.join(".snapignore");
-    let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|l| l.trim_end_matches('/').replace('\\', "/"))
-        .collect()
+struct IgnoreRules {
+    include_all: bool,
+    ignores: Vec<String>,
+    unignores: Vec<String>,
 }
 
-fn should_ignore(root: &Path, path: &Path, custom_ignores: &[String]) -> bool {
-    let Ok(rel) = path.strip_prefix(root) else {
-        return false;
-    };
-    if rel.as_os_str().is_empty() {
-        return false;
+impl IgnoreRules {
+    fn load(root: &Path, include_all: bool) -> Self {
+        let mut ignores = Vec::new();
+        let mut unignores = Vec::new();
+
+        if let Ok(text) = fs::read_to_string(root.join(".snapignore")) {
+            for line in text.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    continue;
+                }
+                if let Some(rest) = trimmed.strip_prefix('!') {
+                    unignores.push(rest.trim_end_matches('/').replace('\\', "/"));
+                } else {
+                    ignores.push(trimmed.trim_end_matches('/').replace('\\', "/"));
+                }
+            }
+        }
+
+        Self {
+            include_all,
+            ignores,
+            unignores,
+        }
     }
-    let rel_str = normalize_key(rel);
-    if rel_str == ".snaprun"
-        || rel_str.starts_with(".snaprun/")
-        || rel_str == ".git"
-        || rel_str.starts_with(".git/")
-    {
-        return true;
+
+    fn is_ignored(&self, root: &Path, path: &Path) -> bool {
+        let Ok(rel) = path.strip_prefix(root) else {
+            return false;
+        };
+        if rel.as_os_str().is_empty() {
+            return false;
+        }
+        let rel_str = normalize_key(rel);
+        if rel_str == ".snaprun"
+            || rel_str.starts_with(".snaprun/")
+            || rel_str == ".git"
+            || rel_str.starts_with(".git/")
+        {
+            return true;
+        }
+
+        if matches_any(&rel_str, path, &self.unignores) {
+            return false;
+        }
+
+        if !self.include_all
+            && DEFAULT_ARTIFACT_IGNORES
+                .iter()
+                .any(|pat| matches_pattern(&rel_str, path, pat))
+        {
+            return true;
+        }
+
+        matches_any(&rel_str, path, &self.ignores)
     }
-    custom_ignores.iter().any(|pat| {
-        rel_str == *pat
-            || rel_str.starts_with(&format!("{pat}/"))
-            || path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n == pat)
-    })
+}
+
+fn matches_any(rel_str: &str, path: &Path, patterns: &[String]) -> bool {
+    patterns
+        .iter()
+        .any(|pat| matches_pattern(rel_str, path, pat))
+}
+
+fn matches_pattern(rel_str: &str, path: &Path, pat: &str) -> bool {
+    rel_str == pat
+        || rel_str.starts_with(&format!("{pat}/"))
+        || path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == pat)
 }
 
 fn normalize_key(rel: &Path) -> String {

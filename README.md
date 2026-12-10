@@ -1,8 +1,12 @@
 # snaprun
 
+[![CI](https://github.com/HemantGaikwad06/snaprun/actions/workflows/ci.yml/badge.svg)](https://github.com/HemantGaikwad06/snaprun/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/HemantGaikwad06/snaprun)](https://github.com/HemantGaikwad06/snaprun/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 **Ctrl+Z and semantic diff for your workspace, local databases, and AI agent runs.**
 
-`git` protects committed source files. `snaprun` protects everything around them—untracked configs, binaries, local SQLite databases, and watched directories—with zero containers, zero config files, and instant rollback.
+`git` protects committed source files. `snaprun` protects everything around them—untracked configs, binaries, local SQLite databases, environment key changes, and watched directories—with zero containers, zero config files, and instant rollback.
 
 ```text
 $ snaprun run -- python migrate.py
@@ -20,19 +24,30 @@ snaprun 20261210-123015-412 (exit 0)
 
 ---
 
-## Why `snaprun`?
+## Key Features
 
-- **Zero workflow migration:** No `Dockerfile`, no Nix flakes, no VMs. Run any command in your real workspace.
-- **Database-aware diffs:** Pure-Rust SQLite format-3 B-tree inspection detects table creations, drops, schema edits, and row count/content changes without needing external `sqlite3` binaries.
-- **Surgical rollback:** Undo everything (`snaprun undo`), or keep code edits while rolling back only a broken database (`snaprun undo --db-only`) or vice versa (`--files-only`).
-- **`.snap` repro capsules:** Export any failed run into a portable, secret-redacted `.snap` JSON bundle (`snaprun capsule export`) to attach directly to bug reports and GitHub Issues.
-- **Content-addressed storage (CAS):** Unchanged files are deduplicated by SHA-256 hash inside `.snaprun/cas/`.
+- **Zero workflow migration:** No `Dockerfile`, no Nix flakes, no VMs. Wrap any command directly in your real workspace.
+- **Fast incremental snapshots:** SHA-256 content-addressed storage (`.snaprun/cas/`) paired with an `(mtime, size)` stat cache so unchanged files are never re-hashed.
+- **Pure-Rust SQLite B-tree diffing:** Parses SQLite format-3 databases directly (no external `sqlite3` or C dependencies) to report table creations, drops, schema edits, and row count/content changes, plus flags active `-wal` journals.
+- **Surgical rollback:** Undo everything (`snaprun undo`), preview changes first (`--dry-run`), or revert only SQLite databases while keeping code edits (`--db-only`) or vice versa (`--files-only`).
+- **`.snap` repro capsules:** Export any run into a portable, secret-redacted `.snap` JSON bundle (`snaprun capsule export`) to attach directly to bug reports and GitHub Issues.
+- **Agent & CI friendly:** `--json` output on `diff` and `list`, transparent child exit-code passthrough on `run`.
 
 ---
 
-## Quick Start
+## Installation
 
-### Build from source
+### Prebuilt Binaries (Recommended)
+
+Download the latest archive for Linux, macOS (Intel & Apple Silicon), or Windows from [GitHub Releases](https://github.com/HemantGaikwad06/snaprun/releases).
+
+### From Source (Cargo)
+
+```bash
+cargo install --git https://github.com/HemantGaikwad06/snaprun.git
+```
+
+Or clone locally:
 
 ```bash
 git clone https://github.com/HemantGaikwad06/snaprun.git
@@ -40,26 +55,36 @@ cd snaprun
 cargo build --release
 ```
 
-### Core Commands
+---
+
+## Usage
 
 ```bash
-# Wrap any command, migration, install script, or AI agent
+# Wrap any command, migration, install script, or AI coding agent
 snaprun run --label "test-migration" -- npm run migrate
 
-# Also watch external files/directories (e.g. a local DB outside the repo)
+# Watch external files or directories outside the repo (e.g. a local SQLite DB)
 snaprun run --watch ~/.myapp/state.db -- ./agent-task.sh
 
-# Inspect semantic diff (add --patch for line-level text hunks)
+# Include default-ignored artifact folders (target, node_modules, .venv, dist)
+snaprun run --all -- npm install
+
+# Inspect the semantic diff (add --patch for line hunks, or --json for scripting)
 snaprun diff --patch
+snaprun diff --json
+
+# Preview rollback before touching disk
+snaprun undo --dry-run
 
 # Roll back the last active run completely
 snaprun undo
 
-# Surgical rollback: revert only SQLite DBs, keep source edits
+# Surgical rollback: revert only SQLite databases, keep source edits
 snaprun undo --db-only
 
-# List run history
+# List recent runs (or emit JSON)
 snaprun list
+snaprun list --json
 
 # Export & inspect a portable .snap reproduction capsule
 snaprun capsule export -o repro.snap
@@ -69,33 +94,45 @@ snaprun capsule inspect repro.snap
 snaprun gc --keep 10
 ```
 
-### `.snapignore`
+---
 
-`snaprun` ignores `.snaprun/` and `.git/` automatically. Add a `.snapignore` file at your workspace root to skip large build artifacts:
+## Ignore Rules (`.snapignore`)
+
+By default, `snaprun` ignores `.snaprun/`, `.git/`, and heavy build/cache directories (`target`, `node_modules`, `.venv`, `__pycache__`, `.pytest_cache`, `.next`, `dist`).
+
+- Pass `--all` to `snaprun run` to snapshot everything except `.snaprun/` and `.git/`.
+- Add a `.snapignore` file at your workspace root to ignore extra paths or un-ignore defaults with `!`:
 
 ```text
-target
-node_modules
-dist
+# Ignore extra folders
+logs
+*.tmp
+
+# Track a folder that is ignored by default
+!dist
 ```
 
 ---
 
 ## Security & Secret Hygiene
 
-- Environment diffs store **SHA-256 digests** of variable values during capture so `snaprun` detects when keys changed without writing plaintext API keys or tokens into `.snaprun/` or `.snap` capsules.
+- Environment diffs store **SHA-256 digests** of variable values during capture so `snaprun` reports which env keys were added, changed, or removed without writing plaintext API keys or tokens into `.snaprun/` or `.snap` capsules.
 
 ---
 
 ## Roadmap
 
-- [x] **v0.1:** Content-addressed workspace snapshots, pure-Rust SQLite B-tree diffing, surgical `undo`, `.snap` capsules, `gc`
+- [x] **v0.1:** CAS snapshots + `(mtime, size)` stat cache, pure-Rust SQLite B-tree diffing, surgical `undo` + `--dry-run`, `--json` output, `.snap` capsules, `gc`
 - [ ] **v0.2:** Native OS Copy-on-Write (`clonefile` on APFS, `FICLONE` on Linux, ReFS block cloning on Windows)
-- [ ] **v0.3:** PostgreSQL / DuckDB local state inspection & shell session hook (`snaprun shell`)
+- [ ] **v0.3:** PostgreSQL / DuckDB local state inspection & interactive shell hook (`snaprun shell`)
 - [ ] **v0.4:** Process & outbound network provenance summary (eBPF / ETW / Endpoint Security)
 
 ---
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, formatting, linting, and testing instructions.
+
 ## License
 
-MIT
+[MIT](LICENSE)
