@@ -8,18 +8,12 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  build-linux-windows:
     strategy:
       matrix:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            archive: tar.gz
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            archive: tar.gz
-          - os: macos-latest
-            target: aarch64-apple-darwin
             archive: tar.gz
           - os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -31,7 +25,7 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - run: cargo build --release --target ${{ matrix.target }}
-      - name: Package release archive (Unix)
+      - name: Package release archive (Linux)
         if: matrix.archive == 'tar.gz'
         run: |
           mkdir -p dist
@@ -55,3 +49,24 @@ jobs:
           files: |
             snaprun-${{ github.ref_name }}-${{ matrix.target }}.tar.gz*
             snaprun-${{ github.ref_name }}-${{ matrix.target }}.zip*
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Build and package macOS targets on single runner
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --target "$target"
+            rm -rf dist && mkdir -p dist
+            cp "target/$target/release/snaprun" dist/
+            cp README.md LICENSE dist/
+            tar -czf "snaprun-${{ github.ref_name }}-$target.tar.gz" -C dist .
+            shasum -a 256 "snaprun-${{ github.ref_name }}-$target.tar.gz" > "snaprun-${{ github.ref_name }}-$target.tar.gz.sha256"
+          done
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: snaprun-${{ github.ref_name }}-*.tar.gz*
