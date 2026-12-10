@@ -8,19 +8,7 @@
 
 `git` protects committed source files. `snaprun` protects everything around them—untracked configs, binaries, local SQLite databases, environment key changes, and watched directories—with zero containers, zero config files, and instant rollback.
 
-```text
-$ snaprun run -- python migrate.py
-
-snaprun 20261210-123015-412 (exit 0)
-  Files: 1 created, 2 modified, 0 deleted
-    + migrations/004_users.sql (+18 -0)
-    ~ src/schema.rs (+12 -3)
-    ~ dev.db
-  Databases (SQLite):
-    DB dev.db
-      - table `users` modified: Some(42) -> Some(0) (delta -42) [schema]
-  Rollback: `snaprun undo 20261210-123015-412`
-```
+![snaprun terminal demo](assets/demo.gif)
 
 ---
 
@@ -37,7 +25,13 @@ snaprun 20261210-123015-412 (exit 0)
 
 ## Installation
 
-### Prebuilt Binaries (Recommended)
+### Homebrew (macOS & Linux)
+
+```bash
+brew install HemantGaikwad06/tap/snaprun
+```
+
+### Prebuilt Binaries
 
 Download the latest archive for Linux, macOS (Intel & Apple Silicon), or Windows from [GitHub Releases](https://github.com/HemantGaikwad06/snaprun/releases).
 

@@ -255,10 +255,10 @@ impl Store {
         Ok(runs)
     }
 
-    pub fn latest_run(&self, active_only: bool) -> Result<RunRecord> {
+    pub fn latest_run(&self, revertible_only: bool) -> Result<RunRecord> {
         let runs = self.list_runs()?;
         runs.into_iter()
-            .find(|r| !active_only || r.status == RunStatus::Active)
+            .find(|r| !revertible_only || r.status != RunStatus::Reverted)
             .ok_or_else(|| SnapError::NotFound("no matching recorded runs found".to_string()))
     }
 

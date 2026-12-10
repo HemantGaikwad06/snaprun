@@ -1,6 +1,6 @@
 [package]
 name = "snaprun"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 authors = ["HemantGaikwad06"]
 description = "Ctrl+Z and semantic diff for your workspace, local databases, and AI agent runs."

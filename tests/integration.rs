@@ -317,6 +317,19 @@ fn cli_binary_end_to_end_json_and_dry_run() {
         .unwrap()
         .contains("after"));
 
+    // Partial undo (--db-only) leaves the run PartiallyReverted, so a follow-up `undo` still finds it
+    let partial_out = std::process::Command::new(bin)
+        .arg("--root")
+        .arg(root)
+        .arg("undo")
+        .arg("--db-only")
+        .output()
+        .unwrap();
+    assert!(partial_out.status.success());
+    assert!(fs::read_to_string(root.join("data.txt"))
+        .unwrap()
+        .contains("after"));
+
     let undo_out = std::process::Command::new(bin)
         .arg("--root")
         .arg(root)
